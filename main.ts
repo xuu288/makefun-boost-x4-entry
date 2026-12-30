@@ -1,87 +1,62 @@
-// Boost X entry checker for boost-x-daily-20261229-2000.
+// Round 4 Boost X entry: sanity-check the post list, then hand it over.
 //
-// Reads POSTS.json from the bot directory, validates that it lists
-// 1-4 distinct public X post URLs from a single account, and copies
-// the validated file into the output directory. No network access.
+// The bounty reads POSTS.json straight from the repository, so this
+// program's only job is to prove the list is well formed and place an
+// identical copy in the output folder. It runs offline, twice, and
+// must exit 0 both times with the same bytes written.
 
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const botDir: string = process.env.MAKEFUN_BOT_DIR ?? "/bot";
-const outputDir: string = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const sourcePath: string = join(botDir, "POSTS.json");
-const destPath: string = join(outputDir, "POSTS.json");
+const inDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const listPath = join(inDir, "POSTS.json");
 
-// A post URL: https://x.com/<handle>/status/<digits>
-// (twitter.com is accepted as the same host under its old name).
-const POST_URL: RegExp =
-  /^https:\/\/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,15})\/status\/(\d+)$/;
+// https://x.com/<handle>/status/<id>, twitter.com accepted as alias.
+const ADDRESS = /^https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/([0-9]+)$/;
 
-function fail(message: string): never {
-  console.error(`error: ${message}`);
+function bail(reason: string): never {
+  console.error(`POSTS.json rejected: ${reason}`);
   process.exit(1);
 }
 
-let raw: string;
+let parsed: unknown;
 try {
-  raw = readFileSync(sourcePath, "utf8");
-} catch {
-  fail(`cannot read ${sourcePath}`);
+  parsed = JSON.parse(readFileSync(listPath, "utf8"));
+} catch (err) {
+  bail(`unreadable or not JSON (${(err as Error).message})`);
 }
 
-let data: unknown;
-try {
-  data = JSON.parse(raw);
-} catch {
-  fail(`${sourcePath} is not valid JSON`);
+if (typeof parsed !== "object" || parsed === null || !("posts" in parsed)) {
+  bail('expected an object shaped like {"posts": [...]}');
 }
 
-if (typeof data !== "object" || data === null || !("posts" in data)) {
-  fail(`${sourcePath} must be a JSON object with a "posts" array`);
+const entries = (parsed as { posts: unknown }).posts;
+if (!Array.isArray(entries)) bail('"posts" is not an array');
+if (entries.length === 0) bail("the list is empty; name at least one post");
+if (entries.length > 4) bail(`at most 4 posts may be entered, got ${entries.length}`);
+
+const authors = new Set<string>();
+const ids = new Set<string>();
+
+for (const [i, entry] of entries.entries()) {
+  if (typeof entry !== "string") bail(`posts[${i}] is not a string`);
+  const hit = ADDRESS.exec(entry);
+  if (!hit) bail(`posts[${i}] is not an X post address: ${entry}`);
+  if (hit[1].length > 15) bail(`posts[${i}] handle is longer than X allows`);
+  authors.add(hit[1].toLowerCase());
+  if (ids.has(hit[2])) bail(`posts[${i}] repeats post id ${hit[2]}`);
+  ids.add(hit[2]);
 }
 
-const posts: unknown = (data as { posts: unknown }).posts;
-if (!Array.isArray(posts)) {
-  fail(`"posts" in ${sourcePath} must be an array`);
-}
-if (posts.length < 1 || posts.length > 4) {
-  fail(`"posts" must contain 1-4 entries, found ${posts.length}`);
+if (authors.size !== 1) {
+  bail(`every post must come from one account, saw: ${[...authors].join(", ")}`);
 }
 
-const seen = new Set<string>();
-let handle: string | null = null;
-
-for (const [index, post] of posts.entries()) {
-  if (typeof post !== "string") {
-    fail(`posts[${index}] must be a string URL, found ${typeof post}`);
-  }
-  const match = POST_URL.exec(post);
-  if (match === null) {
-    fail(
-      `posts[${index}] is not a valid post URL: "${post}"; expected ` +
-        `https://x.com/<handle>/status/<digits>`,
-    );
-  }
-  if (seen.has(post)) {
-    fail(`posts[${index}] duplicates an earlier entry: "${post}"`);
-  }
-  seen.add(post);
-
-  const postHandle: string = match[1];
-  if (handle === null) {
-    handle = postHandle;
-  } else if (postHandle !== handle) {
-    fail(
-      `all posts must come from one account; posts[0] is @${handle} ` +
-        `but posts[${index}] is @${postHandle}`,
-    );
-  }
-}
-
-// Write the validated list out exactly as submitted, so the grader
-// reads the same POSTS.json this run checked.
-mkdirSync(outputDir, { recursive: true });
-copyFileSync(sourcePath, destPath);
+mkdirSync(outDir, { recursive: true });
+copyFileSync(listPath, join(outDir, "POSTS.json"));
+const [author] = [...authors];
 console.log(
-  `ok: ${posts.length} post(s) by @${handle} validated, copied to ${destPath}`,
+  `validated ${entries.length} post(s) by @${author} ` +
+    `(ids ${[...ids].join(", ")}); copy written to ${outDir}`,
 );
